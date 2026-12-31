@@ -51,6 +51,10 @@ static void http_call(const char *req, char *out, size_t cap) {
     close(sv[0]);
 }
 
+static int row_is(int r, char c) {
+    return g_term.main_buf[r][0].ch == (uint32_t)c;
+}
+
 int main(void) {
     char b[64];
     g_child_alive = 1;
@@ -133,6 +137,38 @@ int main(void) {
     http_call(b, resp, sizeof(resp));
     check(strstr(resp, "\"changed\":false") != NULL && strstr(resp, "\"scroll_off\":0,\"scroll_max\":300") != NULL,
           "unchanged screen includes scroll_off/scroll_max");
+
+    /* Insert and delete lines (vim, less): also on the last row, only inside the scroll region, not into the scrollback */
+    term_init(&g_term, 40, 5);
+    feed(&g_term, "a\r\nb\r\nc\r\nd\r\ne\x1b[5;1H\x1b[M");
+    check(row_is(3, 'd') && row_is(4, ' '), "DL on the last row clears it");
+    term_init(&g_term, 40, 5);
+    feed(&g_term, "a\r\nb\r\nc\r\nd\r\ne\x1b[5;1H\x1b[L");
+    check(row_is(3, 'd') && row_is(4, ' '), "IL on the last row clears it");
+    term_init(&g_term, 40, 5);
+    feed(&g_term, "a\r\nb\r\nc\r\nd\r\ne\x1b[2;4r\x1b[1;1H\x1b[M\x1b[L\x1b[5;1H\x1b[M\x1b[L");
+    check(row_is(0, 'a') && row_is(1, 'b') && row_is(3, 'd') && row_is(4, 'e'), "IL and DL outside the scroll region do nothing");
+    term_init(&g_term, 40, 5);
+    feed(&g_term, "a\r\nb\r\nc\x1b[1;1H\x1b[M");
+    check(row_is(0, 'b') && g_term.hist_len == 0, "a deleted line does not go to the scrollback");
+
+    /* The end of the shell is announced, once and after its last output */
+    spawn_shell();
+    check(g_child_alive && g_pty_fd >= 0, "shell started");
+    (void)write_pty_bounded(g_pty_fd, "echo last-$((40+2)); exit\n", 26, 200);
+    for (int i = 0; i < 100 && g_child_alive; i++) {
+        struct timespec ts = { 0, 50000000 };
+        nanosleep(&ts, NULL);
+        drain_pty();
+    }
+    drain_pty();
+    check(!g_child_alive, "shell ended");
+    sb_init(&sb, 16384);
+    render_screen_json(&g_term, &sb);
+    const char *out = strstr(sb.data, "last-42"), *msg = strstr(sb.data, "[shell&nbsp;exited");
+    check(out && msg && out < msg, "message about the end of the shell after its last output");
+    check(msg && !strstr(msg + 1, "[shell&nbsp;exited"), "the message is there once");
+    free(sb.data);
 
     return bad;
 }

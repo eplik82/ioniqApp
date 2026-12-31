@@ -4,6 +4,9 @@ Notable changes to IONIQ Tools (`ioniqApp`), newest first.
 
 ## Unreleased
 
+- Terminal: shows `[shell exited — tap Reset to restart]` after `exit` again (the end of the shell was noticed before the end of its output, and the message was dropped), and inserts or deletes lines correctly on the last row and outside the scroll region (`vim`, `less`); deleted lines no longer go to the scrollback.
+- Bluelink Climate log: the outside temperature is logged as `can:4.5(...)`; a `}` inside a shell pattern ended the expansion early, so the whole probe JSON was written to `remote-climate.log`.
+
 ## v2.9.0-beta17 (2026-12-31)
 
 - USB drive opt-out marker (`#199`, requested by `@biuklija`): skips any mounted USB drive containing `.ioniqapp-ignore`, `ioniqapp-ignore`, `.ioniqapp-ignore.txt`, or `ioniqapp-ignore.txt` in its root before remounting or probing, so permanent music drives on USB hubs are never touched during USB insert or `Export to USB`.

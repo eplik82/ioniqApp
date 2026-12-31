@@ -393,7 +393,8 @@ probe_outside_temp_x10() {
     case "$_pjson" in
         *'"has_temp":true,"temp_c":'*)
             _tpart=${_pjson#*'"has_temp":true,"temp_c":'}
-            _tval=${_tpart%%[,}]*}
+            # not %%[,}]*}: the first } ends the expansion, and all of the JSON went into the log
+            _tval=${_tpart%%[!0-9.+-]*}
             parse_temp_c_to_x10 "$_tval" || true
             PROBE_TEMP_DESC="can:${_tval}"
             case "$_pjson" in
@@ -406,7 +407,7 @@ probe_outside_temp_x10() {
             ;;
         *'"frames":'*)
             _fpart=${_pjson#*'"frames":'}
-            PROBE_TEMP_DESC="no_temp(frames:${_fpart%%[,}]*})"
+            PROBE_TEMP_DESC="no_temp(frames:${_fpart%%[!0-9]*})"
             ;;
     esac
     return 0

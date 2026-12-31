@@ -126,6 +126,27 @@ if grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log"; then
 fi
 grep -q 'TX \[4 162 8\] 255 255 255 255 119 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Heat Med (119) on cold Max Heating"
 
+# 4a. The same with the answer of the real probe: the log gets the temperature, not the rest of the JSON
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 3500 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[1], tempvalue[1a], heating1[4], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 1a 00 45 00 10 03 04 00
+[Climate]DoorState[0]
+EOF
+mv "$BASE/bin/ioniq-autoheat.sh" "$TMP/autoheat.real"
+cat > "$BASE/bin/ioniq-autoheat.sh" <<'EOF'
+#!/bin/sh
+echo '{"ok":true,"has_temp":true,"temp_c":-4.5,"platform":"2d","frames":812,"has_31c":true,"temp_31c":-4.5,"has_226":false,"temp_226":0.0,"clu_cached":false,"occupancy":{"can_doors":0},"seats":[0,0,0,0]}'
+EOF
+chmod 755 "$BASE/bin/ioniq-autoheat.sh"
+/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'kept Max Heating .*(temp_x10=-45 < 220 threshold, can:-4.5(has_31c:' "$BASE/logs/remote-climate.log" || fail "probed temperature is not logged as can:-4.5"
+if grep -q 'can:[^(]*platform' "$BASE/logs/remote-climate.log"; then fail "the JSON of the probe is in the log"; fi
+mv "$TMP/autoheat.real" "$BASE/bin/ioniq-autoheat.sh"
+
 # 4b. Simulate Always Vent-Only (vent_only=always) on normal Bluelink start -> applies Vent-Only
 /bin/sh "$BASE/bin/ioniq-rclimate.sh" set vent_only=always >/dev/null
 : > "$BASE/logs/remote-climate.log"
