@@ -218,14 +218,15 @@ static void hist_push_row(Term *t, const Cell *row) {
     if (t->hist_len < HIST_MAX) t->hist_len++;
 }
 
-static void scroll_up(Term *t, int top, int bot, int n) {
+/* keep = the rows that leave at the top go to the scrollback; deleted lines (DL) do not */
+static void scroll_up(Term *t, int top, int bot, int n, int keep) {
     if (top < 0) top = 0;
     if (bot >= t->rows) bot = t->rows - 1;
-    if (top >= bot || n <= 0) return;
+    if (top > bot || n <= 0) return;
     Cell (*b)[MAX_COLS] = active_buf(t);
     if (!t->in_alt) t->npushed = 0;     /* the rows would no longer fit together */
     if (n > bot - top + 1) n = bot - top + 1;
-    if (!t->in_alt && top == 0) {
+    if (keep && !t->in_alt && top == 0) {
         for (int i = 0; i < n; i++) {
             hist_push_row(t, b[i]);
         }
@@ -244,7 +245,7 @@ static void scroll_up(Term *t, int top, int bot, int n) {
 static void scroll_down(Term *t, int top, int bot, int n) {
     if (top < 0) top = 0;
     if (bot >= t->rows) bot = t->rows - 1;
-    if (top >= bot || n <= 0) return;
+    if (top > bot || n <= 0) return;
     Cell (*b)[MAX_COLS] = active_buf(t);
     if (n > bot - top + 1) n = bot - top + 1;
     for (int r = bot; r >= top + n; r--) {
@@ -331,7 +332,7 @@ static void term_put_cp(Term *t, uint32_t cp) {
     if (t->cx >= t->cols) {
         t->cx = 0;
         if (t->cy >= t->scroll_bot) {
-            scroll_up(t, t->scroll_top, t->scroll_bot, 1);
+            scroll_up(t, t->scroll_top, t->scroll_bot, 1, 1);
         } else if (t->cy + 1 < t->rows) {
             t->cy++;
         }
@@ -350,7 +351,7 @@ static void term_put_cp(Term *t, uint32_t cp) {
 
 static void term_newline(Term *t) {
     if (t->cy >= t->scroll_bot) {
-        scroll_up(t, t->scroll_top, t->scroll_bot, 1);
+        scroll_up(t, t->scroll_top, t->scroll_bot, 1, 1);
     } else if (t->cy + 1 < t->rows) {
         t->cy++;
     }
@@ -497,11 +498,13 @@ static void handle_csi(Term *t, char cmd) {
             else if (n == 1) clear_row(t, t->cy, 0, t->cx + 1);
             else if (n == 2) clear_row(t, t->cy, 0, t->cols);
             break;
-        case 'L': /* IL */
+        case 'L': /* IL: like DL, nothing happens outside the scroll region */
+            if (t->cy < t->scroll_top) break;
             scroll_down(t, t->cy, t->scroll_bot, clamp_int(csi_p(t, 0, 1), 1, MAX_ROWS));
             break;
         case 'M': /* DL */
-            scroll_up(t, t->cy, t->scroll_bot, clamp_int(csi_p(t, 0, 1), 1, MAX_ROWS));
+            if (t->cy < t->scroll_top) break;
+            scroll_up(t, t->cy, t->scroll_bot, clamp_int(csi_p(t, 0, 1), 1, MAX_ROWS), 0);
             break;
         case 'P': { /* DCH */
             n = clamp_int(csi_p(t, 0, 1), 1, MAX_COLS);
@@ -524,7 +527,7 @@ static void handle_csi(Term *t, char cmd) {
             clear_row(t, t->cy, t->cx, t->cx + n);
             break;
         case 'S': /* SU */
-            scroll_up(t, t->scroll_top, t->scroll_bot, clamp_int(csi_p(t, 0, 1), 1, MAX_ROWS));
+            scroll_up(t, t->scroll_top, t->scroll_bot, clamp_int(csi_p(t, 0, 1), 1, MAX_ROWS), 1);
             break;
         case 'T': /* SD */
             scroll_down(t, t->scroll_top, t->scroll_bot, clamp_int(csi_p(t, 0, 1), 1, MAX_ROWS));
@@ -747,55 +750,37 @@ static void spawn_shell(void) {
     g_child_alive = 1;
 }
 
-static void drain_pty(void) {
-    if (g_child_pid > 0) {
-        int st = 0;
-        pid_t w = waitpid(g_child_pid, &st, WNOHANG);
-        if (w == g_child_pid) {
-            g_child_pid = -1;
-            if (g_child_alive) {
-                g_child_alive = 0;
-            }
-        }
+static void reap_shell(void) {
+    if (g_child_pid <= 0) return;
+    int st = 0;
+    if (waitpid(g_child_pid, &st, WNOHANG) == g_child_pid) {
+        g_child_pid = -1;
+        g_child_alive = 0;
     }
-    if (g_pty_fd < 0) return;
+}
 
+static void drain_pty(void) {
+    int was_alive = g_child_alive;
     unsigned char buf[8192];
-    for (int iter = 0; iter < 32; iter++) {
+    for (int iter = 0; g_pty_fd >= 0 && iter < 32; iter++) {
         ssize_t n = read(g_pty_fd, buf, sizeof(buf));
         if (n > 0) {
             term_feed(&g_term, buf, (size_t)n);
-        } else if (n == 0) {
-            int was_alive = g_child_alive;
-            g_child_alive = 0;
-            close(g_pty_fd);
-            g_pty_fd = -1;
-            if (was_alive) {
-                const char *ex = "\r\n[shell exited — tap Reset to restart]\r\n";
-                term_feed(&g_term, (const unsigned char *)ex, strlen(ex));
-            }
-            break;
-        } else {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            int was_alive = g_child_alive;
-            g_child_alive = 0;
-            close(g_pty_fd);
-            g_pty_fd = -1;
-            if (was_alive && errno == EIO) {
-                const char *ex = "\r\n[shell exited — tap Reset to restart]\r\n";
-                term_feed(&g_term, (const unsigned char *)ex, strlen(ex));
-            }
-            break;
+            continue;
         }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        /* 0 or EIO: nobody holds the other side any more */
+        g_child_alive = 0;
+        close(g_pty_fd);
+        g_pty_fd = -1;
     }
-    if (g_child_pid > 0) {
-        int st = 0;
-        pid_t w = waitpid(g_child_pid, &st, WNOHANG);
-        if (w == g_child_pid) {
-            g_child_pid = -1;
-            g_child_alive = 0;
-        }
+    /* Only now: whichever is seen first, the end of the shell or of its output, the last output is on the screen
+     * and the message comes after it, once. */
+    reap_shell();
+    if (was_alive && !g_child_alive) {
+        const char *ex = "\r\n[shell exited — tap Reset to restart]\r\n";
+        term_feed(&g_term, (const unsigned char *)ex, strlen(ex));
     }
 }
 
